@@ -639,6 +639,20 @@ class HTram : public CBase_HTram {
     // HTramRecv::receive).
     bool skip_empty_deliveries = false;
     void setSkipEmptyDeliveries(bool on) { skip_empty_deliveries = on; }
+    // Node-level receive: each PE of the node takes an equal share of a node
+    // message's items, not the items addressed to it. Only for a client
+    // whose callback may handle any item on any PE of the destination node
+    // (state shared within a process); see HTram::receivePerPE. The PE that
+    // sorts a node message and the PEs that take it each read their own
+    // setting, so set it the same on every PE before the first item is sent.
+    bool spread_node_items = false;
+    void setSpreadNodeItems(bool on) { spread_node_items = on; }
+    // The items of a node message of `total` items that rank `rank` of a
+    // `ranks`-PE node takes when spreading: [first, end).
+    static void spreadShare(int total, int rank, int ranks, int &first, int &end) {
+      first = (int)((long)total * rank / ranks);
+      end = (int)((long)total * (rank + 1) / ranks);
+    }
     // Input-buffer delivery: node-level receives (WPs, PP) put this PE's share of a
     // node message in its input buffer rather than sending it a receivePerPE message,
     // which at ~2.5 items per PE cost a full message delivery per handful of

@@ -1853,12 +1853,22 @@ void HTramRecv::deliverSorted(HTramNodeMessage *sorted,
                               const std::vector<int> &sizes) {
   const int first = CkNodeFirst(CkMyNode());
   HTram *local = tram_proxy.ckLocalBranch();
+  // The items rank r takes: those addressed to it, or with spread_node_items
+  // its share of all of them (HTram::receivePerPE)
+  const int node_size = CkNodeSize(CkMyNode());
+  auto share = [&](int r) {
+    if (!local->spread_node_items)
+      return sizes[r];
+    int lo, hi;
+    HTram::spreadShare(sorted->offset[node_size - 1], r, node_size, lo, hi);
+    return hi - lo;
+  };
   if (local->input_buffer_delivery) {
     // This PE's own share is delivered last, in place: it is already here
     HTramNodeMessage *own = nullptr;
     int pushes = 0;
-    for (int r = 0; r < CkNodeSize(CkMyNode()); r++) {
-      if (!sizes[r])
+    for (int r = 0; r < node_size; r++) {
+      if (!share(r))
         continue;
       HTramNodeMessage *m = (HTramNodeMessage *)CkReferenceMsg(sorted);
       if (first + r == CkMyPe()) {
@@ -1886,8 +1896,8 @@ void HTramRecv::deliverSorted(HTramNodeMessage *sorted,
   // without them, more improvements arriving only after their vertex had
   // been expanded (step 8b).
   const bool skip = local->skip_empty_deliveries;
-  for (int r = 0; r < CkNodeSize(CkMyNode()); r++) {
-    if (skip && !sizes[r])
+  for (int r = 0; r < node_size; r++) {
+    if (skip && !share(r))
       continue;
     HTramNodeMessage *tmpMsg = (HTramNodeMessage *)CkReferenceMsg(sorted);
     _SET_USED(UsrToEnv(tmpMsg), 0);
@@ -2157,12 +2167,24 @@ void HTramRecv::setTramProxy(CkGroupID tram_gid) {
   tram_proxy = CProxy_HTram(tram_gid);
 }
 
+// Each PE takes the items addressed to it, offset[rank - 1]..offset[rank], or
+// with spread_node_items an equal share of all of them. Under process sharing
+// an item's destination is its vertex's static owner, and on a high-diameter
+// graph the active vertices of a process mostly belong to one of its PEs, so
+// that PE handled every item from other processes while the others received
+// nothing (mesh22, 16x7: one PE per process ~99% busy in this handler).
 void HTram::receivePerPE(HTramNodeMessage *msg) {
   int llimit = 0;
   int rank = CkMyRank();
-  if (rank > 0)
-    llimit = msg->offset[rank - 1];
-  int ulimit = msg->offset[rank];
+  int ulimit;
+  if (spread_node_items) {
+    const int ranks = CkNodeSize(CkMyNode());
+    spreadShare(msg->offset[ranks - 1], rank, ranks, llimit, ulimit);
+  } else {
+    if (rank > 0)
+      llimit = msg->offset[rank - 1];
+    ulimit = msg->offset[rank];
+  }
   if (!ret_list) {
     for (int i = llimit; i < ulimit; i++)
       cb(objPtr, msg->items()[i]);
