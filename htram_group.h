@@ -627,6 +627,12 @@ class HTram : public CBase_HTram {
     // node buffer ships when exactly bufSize items have been copied into it.
     void setAggregationMode(int mode);
     int aggregationMode() const { return agg; }
+    // On PE 0, print the mode and buffer size in force. The constructor calls
+    // it, and so do setAggregationMode and reset_stats whenever they set the
+    // mode (even to the one already in force), so the last "Aggregation type"
+    // line of a log is the configuration the run used. setBufferSize stays
+    // silent: a controller may call it every round.
+    void printAggregationType(bool changed) const;
     // Minimum time between two idle flushes that sent something, in seconds
     // (0: every idle pass may flush, as before). An idle PE otherwise flushes
     // every destination on every scheduler pass, shipping whatever one item

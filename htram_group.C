@@ -127,17 +127,7 @@ HTram::HTram(CkGroupID recv_ngid, CkGroupID src_ngid, int buffer_size,
   num_dest = destCount();
   msgBuffers = new HTramMessage *[CkNumPes()];
 
-  if (thisIndex == 0) {
-    if (agg == WPs)
-      CkPrintf("Aggregation type: WPs with buffer size %d\n", BUFSIZE);
-    else if (agg == WsP)
-      CkPrintf("Aggregation type: WsP with buffer size %d\n", BUFSIZE);
-    else if (agg == PP)
-      CkPrintf("Aggregation type: PP with buffer size %d and local buffer size %d\n",
-               BUFSIZE, LOCAL_BUFSIZE);
-    else if (agg == WW)
-      CkPrintf("Aggregation type: WW with buffer size %d\n", BUFSIZE);
-  }
+  printAggregationType(false);
 
   // Same reasoning: the pointer array is CkNumPes() wide, but a full-capacity
   // HTramMessage is ~48 KB, so only the destinations in use are given one.
@@ -312,6 +302,24 @@ void HTram::reset_stats(int btype, int buf_size, int agtype) {
 #endif
     msgBuffers[i] = newHTramMessage(bufSize);
   }
+  printAggregationType(true);
+}
+
+// It used to print BUFSIZE, the compile-time capacity, as "buffer size", and
+// only from the constructor, which always starts in WPs: every client that
+// chose its mode with setAggregationMode logged "WPs with buffer size 16384".
+void HTram::printAggregationType(bool changed) const {
+  if (thisIndex != 0)
+    return;
+  static const char *const names[] = {"WPs", "WsP", "PP", "WW"};
+  const char *name = (agg >= WPs && agg <= WW) ? names[agg] : "unknown";
+  const char *lead = changed ? "Aggregation type set to" : "Aggregation type:";
+  if (agg == PP)
+    CkPrintf("%s %s with buffer size %d (capacity %d) and local buffer size %d\n",
+             lead, name, bufSize, BUFSIZE, htram_pp_local_size);
+  else
+    CkPrintf("%s %s with buffer size %d (capacity %d)\n", lead, name, bufSize,
+             BUFSIZE);
 }
 
 void HTram::avgLatency(CkCallback cb) {
@@ -1646,6 +1654,7 @@ void HTram::setAggregationMode(int mode) {
 #endif
     renewBuffer(i);
   }
+  printAggregationType(true);
 }
 
 void HTram::flush_everything() {
