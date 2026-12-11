@@ -836,10 +836,32 @@ void HTram::registercb() {
 
 std::mutex node_mutex;
 
+// get_idx at or above this means the shared buffer is closed: a PE is sending
+// it. Open values stay below it (a reservation starts below a limit, at most
+// BUFSIZE, and adds at most LOCAL_BUFSIZE).
+static const int PP_CLOSED = BUFSIZE + LOCAL_BUFSIZE;
+
+// Wait until the copies reserved below `g` in a closed shared buffer are all
+// counted done. done can never pass g; if it does, a copy landed in a buffer
+// it did not reserve in, and waiting would hang, so abort.
+static void waitCopiesPP(std::atomic<int> &done, int g, int dest, const char *where) {
+  for (;;) {
+    const int d = done.load(std::memory_order_acquire);
+    if (d == g)
+      return;
+    if (d > g)
+      CkAbort("htram: PE %d %s toward process %d: %d copies counted done, but only %d "
+              "were reserved before the buffer closed", CkMyPe(), where, dest, d, g);
+  }
+}
+
 // PP's shared node buffer. A PE reserves a slot range with get_idx, copies
 // its items in, and counts them into done_count; whoever brings done_count to
-// bufSize (or a flush, shipSharedPP) ships the buffer, installs a new one and
-// resets the counters. With BUCKETS_BY_DEST the mailbox handshake below is
+// the buffer's limit (or a flush, shipSharedPP) closes the buffer, sends it,
+// installs a new one and resets the counters. Closing is a CAS that lifts
+// get_idx to PP_CLOSED or above, past every limit, so no PE can reserve in a
+// buffer being sent whatever limit it read; the install reopens it with
+// `get_idx = 0` last. With BUCKETS_BY_DEST the mailbox handshake below is
 // compiled out, and these atomics are all that orders the copies: each copy
 // is released by its done_count increment and acquired by the shipper's, and
 // a reservation acquires the reset that installed the buffer it copies into.
@@ -862,7 +884,11 @@ void HTram::copyToNodeBuf(int destnode, int increment) {
   // The buffer's limit, not this PE's bufSize, decides when it is full. It
   // only grows (setBufferSize), so a limit read before another PE installed
   // a new buffer is at most the new one's: this PE may send its local buffer
-  // when there was room, never reserve past the limit.
+  // when there was room, never reserve past the limit. Reaching the limit is
+  // not what keeps PEs out of a full buffer while it is sent: an install
+  // stores the new limit before it resets get_idx, and when pp_size has grown
+  // that larger limit is above the old buffer's get_idx for a moment. The
+  // close below is what keeps them out.
   std::atomic<int> &get_idx = srcNodeGrp->get_idx[destnode];
   std::atomic<int> &limit = srcNodeGrp->pp_limit[destnode];
   int idx = get_idx.load(std::memory_order_acquire);
@@ -896,8 +922,9 @@ void HTram::copyToNodeBuf(int destnode, int increment) {
       increment, std::memory_order_release);
 #endif
 
-  // This buffer cannot be replaced before this copy is counted (a shipper
-  // waits for every reserved slot), so the limit read here is its own
+  // This buffer cannot be replaced before this copy is counted (its sender
+  // closes it and waits for every slot reserved before the close), so the
+  // limit read here is its own
   const int full = limit.load(std::memory_order_acquire);
   if (done_count + increment == full) {
 #ifndef BUCKETS_BY_DEST
@@ -914,8 +941,30 @@ void HTram::copyToNodeBuf(int destnode, int increment) {
       srcNodeGrp->mailbox_receiver[i + (destnode * CkNodeSize(CkMyNode()))].store(
           0, std::memory_order_relaxed);
 #endif
+    // Close the buffer before sending it, as a flush does. Before this close
+    // existed, the install below stored a larger limit (pp_size had grown)
+    // while get_idx still held this buffer's final index, a PE reserved in
+    // the buffer being sent, and its count landed in the next one: 16 slots
+    // sent unwritten, done 16 past the reservations, crashes (HDA* at 16
+    // Stampede3 nodes, at the first search after B grew). Whoever closes the
+    // buffer sends it; if a flush closed it first, it is the flush's.
+    int g = get_idx.load(std::memory_order_acquire);
+    bool mine = false;
+    while (g < PP_CLOSED)
+      if (get_idx.compare_exchange_weak(g, g + PP_CLOSED, std::memory_order_acquire,
+                                        std::memory_order_acquire)) {
+        mine = true;
+        break;
+      }
+    if (!mine) {
+      local_idx[destnode] = 0;
+      min_key_[destnode] = LLONG_MAX;
+      return;
+    }
+    // The copies reserved before the close (none past `full` in the usual case)
+    waitCopiesPP(srcNodeGrp->done_count[destnode], g, destnode, "copyToNodeBuf");
     agg_msg_count++;
-    srcNodeGrp->msgBuffers[destnode]->next = full;
+    srcNodeGrp->msgBuffers[destnode]->next = g;
     trim(srcNodeGrp->msgBuffers[destnode]);
     HTRAM_TIMED_SEND(nodeGrpProxy[destnode].receive(srcNodeGrp->msgBuffers[destnode]);)
     const int next_limit = srcNodeGrp->pp_size.load(std::memory_order_relaxed);
@@ -988,10 +1037,21 @@ void HTram::copyLocalToNodeBuf(int destnode) {
   min_key_[destnode] = LLONG_MAX;
   if (idx + n < lim)
     return;
-  while (srcNodeGrp->done_count[destnode].load(std::memory_order_acquire) != idx + n)
-    ;
+  // Close before sending (see copyToNodeBuf)
+  int g = get_idx.load(std::memory_order_acquire);
+  bool mine = false;
+  while (g < PP_CLOSED)
+    if (get_idx.compare_exchange_weak(g, g + PP_CLOSED, std::memory_order_acquire,
+                                      std::memory_order_acquire)) {
+      mine = true;
+      break;
+    }
+  if (!mine)
+    return;
+  waitCopiesPP(srcNodeGrp->done_count[destnode], g, destnode, "copyLocalToNodeBuf");
+  m = srcNodeGrp->msgBuffers[destnode];
   agg_msg_count++;
-  m->next = idx + n;
+  m->next = g;
   trim(m);
   HTRAM_TIMED_SEND(nodeGrpProxy[destnode].receive(m);)
   const int next_limit = srcNodeGrp->pp_size.load(std::memory_order_relaxed);
@@ -1400,10 +1460,9 @@ bool HTram::shipSharedPP(int i) {
   } while (!get_idx.compare_exchange_weak(idx, idx + BUFSIZE + LOCAL_BUFSIZE,
                                           std::memory_order_acquire,
                                           std::memory_order_acquire));
-  int done_count = srcNodeGrp->done_count[i].fetch_add(0, std::memory_order_acquire);
-  while (idx != done_count) {
-    done_count = srcNodeGrp->done_count[i].fetch_add(0, std::memory_order_acquire);
-  }
+  waitCopiesPP(srcNodeGrp->done_count[i], idx, i, "shipSharedPP");
+  const int done_count = idx;
+  (void)done_count;
 #ifndef BUCKETS_BY_DEST
   if (done_count == idx) {
     int count = 0;
@@ -1468,8 +1527,7 @@ bool HTram::shipSharedWithLocalPP(int i) {
   HTramMessage *m = srcNodeGrp->msgBuffers[i];
   for (int k = 0; k < own; k++)
     m->items()[idx + k] = local_buf[i]->items()[k];
-  while (srcNodeGrp->done_count[i].load(std::memory_order_acquire) != idx)
-    ;
+  waitCopiesPP(srcNodeGrp->done_count[i], idx, i, "shipSharedWithLocalPP");
   m->next = idx + own;
   trim(m);
   HTRAM_TIMED_SEND(nodeGrpProxy[i].receive(m);)
