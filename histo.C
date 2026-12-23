@@ -15,6 +15,7 @@ int l_num_ups = 1000000;     // per thread number of requests (updates)
 int lnum_counts = 1000;       // per thread size of the table
 int l_buffer_size = 1024;
 bool enable_buffer_flushing = false;
+/*readonly*/ bool l_local_by_pe = false;
 int l_flush_timer = 500;
 bool return_item = false;//true;
 int agg_mode = -1;            // -1: the library's default
@@ -53,10 +54,11 @@ public:
     int64_t printhelp = 0;
     int opt;
 
-    while( (opt = getopt(args->argc, args->argv, "hen:T:S:t:m:q")) != -1 ) {
+    while( (opt = getopt(args->argc, args->argv, "heln:T:S:t:m:q")) != -1 ) {
       switch(opt) {
       case 'h': printhelp = 1; break;
       case 'e': enable_buffer_flushing = true; break;
+      case 'l': l_local_by_pe = true; break;
       case 'n': sscanf(optarg,"%d" ,&l_num_ups);  break;
       case 'T': sscanf(optarg,"%d" ,&lnum_counts);  break;
       case 'S': sscanf(optarg, "%d", &l_buffer_size); break;
@@ -71,6 +73,7 @@ public:
     CkPrintf("Number updates / PE              (-n)= %d\n", l_num_ups);
     CkPrintf("Table size / PE                  (-T)= %d\n", lnum_counts);
     CkPrintf("TRAM Buffer Size                 (-S)= %d\n", l_buffer_size);
+    CkPrintf("Own process, one buffer per PE   (-l)= %d\n", l_local_by_pe);
     if (enable_buffer_flushing) {
       CkPrintf("TRAM Timed Flush enabled with flushes every %f us.\n", static_cast<double>(l_flush_timer)/1000);
     }
@@ -218,6 +221,10 @@ public:
     tram->set_func_ptr(Updater::insertDataCaller, this);
     if (agg_mode >= 0)
       tram->setAggregationMode(agg_mode);
+#if defined(TRAM_SMP) && defined(GROUPBY)
+    // After setAggregationMode: setLocalByPe is for WsP only.
+    tram->setLocalByPe(l_local_by_pe);
+#endif
 //    tram->reset_stats(buf_type, buf_size, agtype);
 #ifdef RETURN_ITEMLIST
     tram->set_func_ptr_retarr(Updater::insertDataArrCaller, this);

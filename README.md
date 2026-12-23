@@ -77,4 +77,6 @@ precedence: the `CHARMC_SMP ?=` default in `Makefile.common`, an untracked
 
 `agg` selects where batching happens: `WPs` (worker to per-source node buffer),
 `WsP`, `PP`, and `WW` (worker to worker). `WPs` is the default for the graph
-build. `-DBUCKETS_BY_DEST` additionally keys the priority hold by destination.
+build. Under `WsP`, `setLocalByPe(true)` sends items for PEs of the sender's
+own process straight to each PE, from one buffer per PE, instead of handing
+every message to all PEs of the process. `-DBUCKETS_BY_DEST` additionally keys the priority hold by destination.
