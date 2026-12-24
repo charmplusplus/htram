@@ -124,6 +124,7 @@ HTram::HTram(CkGroupID recv_ngid, CkGroupID src_ngid, int buffer_size,
 #endif
 
   myPE = CkMyPe();
+  my_node = CkMyNode();
   num_dest = destCount();
   msgBuffers = new HTramMessage *[CkNumPes()];
 
@@ -794,6 +795,10 @@ void HTram::insertValue(datatype value, int dest_pe) {
 #endif
 
     if (agg == WsP) {
+      if (local_by_pe && destNode == my_node) {
+        insertLocal(value, dest_pe);
+        return;
+      }
       itemT itm;
       setItem(itm, value, dest_pe);
       localBuffers[dest_pe].push_back(itm);
@@ -1398,7 +1403,45 @@ void HTram::flushIdle() {
   }
 }
 
+void HTram::setLocalByPe(bool on) {
+  if (agg != WsP)
+    CkAbort("htram: setLocalByPe is for WsP only");
+  if (msgs_sent || msgBuffers[my_node]->next)
+    CkAbort("htram: setLocalByPe called after items were inserted");
+  local_by_pe = on;
+  local_msgs.assign(CkMyNodeSize(), nullptr);
+}
+
+void HTram::insertLocal(const datatype &value, int dest_pe) {
+  const int rank = CkRankOf(dest_pe);
+  if (!local_msgs[rank])
+    local_msgs[rank] = newHTramMessage(bufSize);
+  HTramMessage *m = local_msgs[rank];
+  setItem(m->items()[m->next], value, dest_pe);
+  m->next++;
+  msgBuffers[my_node]->next++;
+  if (m->next == bufSize) {
+    agg_msg_count++;
+    shipLocal(rank);
+  }
+}
+
+void HTram::shipLocal(int rank) {
+  HTramMessage *m = local_msgs[rank];
+  local_msgs[rank] = nullptr;
+  msgBuffers[my_node]->next -= m->next;
+  trim(m);
+  HTRAM_TIMED_SEND(thisProxy[CkNodeFirst(my_node) + rank].receiveOnPE(m);)
+}
+
 void HTram::shipWsP(int node) {
+  if (local_by_pe && node == my_node) {
+    for (size_t rank = 0; rank < local_msgs.size(); rank++)
+      if (local_msgs[rank])
+        shipLocal((int)rank);
+    min_key_[node] = LLONG_MAX;
+    return;
+  }
   HTramMessage *destMsg = msgBuffers[node];
   const int nsize = CkNodeSize(0);
   int sz = 0;

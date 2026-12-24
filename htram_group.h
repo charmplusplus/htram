@@ -519,6 +519,17 @@ class HTram : public CBase_HTram {
     void flushIndex(int d);
     // WsP: pack the per-PE vectors for one node into its buffer and send it.
     void shipWsP(int node);
+    // setLocalByPe: add an item for PE dest_pe of this process to the message
+    // for that PE, and send the message when it is full.
+    void insertLocal(const datatype &value, int dest_pe);
+    // Send the message for the PE of this rank. It must exist.
+    void shipLocal(int rank);
+    bool local_by_pe = false;
+    int my_node = 0;
+    // One per PE of this process, allocated at the first item; null: empty.
+    // Their items are also counted in msgBuffers[my_node]->next, which is
+    // what every flush and countBuffers() look at.
+    std::vector<HTramMessage *> local_msgs;
     // PP: send this PE's local buffer for one node, and (separately) the
     // node's shared buffer. Return whether anything was sent.
     bool shipLocalPP(int node);
@@ -633,6 +644,12 @@ class HTram : public CBase_HTram {
     // line of a log is the configuration the run used. setBufferSize stays
     // silent: a controller may call it every round.
     void printAggregationType(bool changed) const;
+    // WsP: treat the sender's own process differently. Its items are buffered
+    // per destination PE, up to bufSize each, and each message goes straight
+    // to its PE, instead of one message per process that is handed to every
+    // PE of it. Off by default. Call on every PE before any insert.
+#define HTRAM_HAS_LOCAL_BY_PE 1
+    void setLocalByPe(bool on);
     // Minimum time between two idle flushes that sent something, in seconds
     // (0: every idle pass may flush, as before). An idle PE otherwise flushes
     // every destination on every scheduler pass, shipping whatever one item

@@ -10,6 +10,8 @@ mainmodule histo {
   // update phase ends with htramQuiesce (-q) instead of CkStartQD
   readonly int            agg_mode;
   readonly int            end_with_quiesce;
+  // Send items for PEs of the same process straight to each PE
+  readonly bool           l_local_by_pe;
 
   mainchare TestDriver {
     entry TestDriver (CkArgMsg *args);
